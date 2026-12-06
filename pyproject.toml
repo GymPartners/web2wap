@@ -7,7 +7,7 @@ name = "web2wap"
 version = "0.1.0"
 description = "Convert modern websites for vintage WAP 1.x (WML) and WAP 2.0 (XHTML-MP) mobile phones"
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "AGPL-3.0-or-later"}
 requires-python = ">=3.10"
 dependencies = [
     "beautifulsoup4>=4.12.3,<5",

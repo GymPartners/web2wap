@@ -84,4 +84,4 @@ python3 -m unittest discover -s tests -v
 
 ## License
 
-MIT
+GNU Affero General Public License v3.0 (AGPL-3.0). See [LICENSE](LICENSE).
