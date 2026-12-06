@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import secrets
 import threading
 import time
 from collections import OrderedDict
@@ -47,21 +49,43 @@ class TTLCache:
 
 
 class TokenStore:
-    """Maps long URLs to short 8-char tokens so WML decks stay tiny."""
+    """Maps long URLs to short collision-safe 8-char URL-safe tokens."""
 
     def __init__(self, max_size: int = 4096) -> None:
         self._max_size = max(64, max_size)
+        self._key = secrets.token_bytes(16)
         self._by_token: OrderedDict[str, str] = OrderedDict()
+        self._by_url: dict[str, str] = {}
         self._lock = threading.Lock()
 
+    def _hash_token(self, url: str, salt: int = 0) -> str:
+        payload = url.encode("utf-8") if salt == 0 else f"{salt}:{url}".encode("utf-8")
+        digest = hashlib.blake2b(payload, digest_size=6, key=self._key).digest()
+        return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
     def shorten(self, url: str) -> str:
-        token = hashlib.blake2b(url.encode("utf-8"), digest_size=4).hexdigest()
         with self._lock:
+            existing = self._by_url.get(url)
+            if existing is not None and self._by_token.get(existing) == url:
+                self._by_token.move_to_end(existing)
+                return existing
+
+            salt = 0
+            while True:
+                token = self._hash_token(url, salt)
+                current = self._by_token.get(token)
+                if current is None or current == url:
+                    break
+                salt += 1
+
             self._by_token[token] = url
+            self._by_url[url] = token
             self._by_token.move_to_end(token)
             while len(self._by_token) > self._max_size:
-                self._by_token.popitem(last=False)
-        return token
+                evicted_tok, evicted_url = self._by_token.popitem(last=False)
+                if self._by_url.get(evicted_url) == evicted_tok:
+                    self._by_url.pop(evicted_url, None)
+            return token
 
     def resolve(self, token: str) -> str | None:
         with self._lock:

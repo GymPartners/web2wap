@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import urllib.parse
 from typing import Callable, Iterable
@@ -20,7 +19,7 @@ from .render import (
     render_home,
     render_search_results,
 )
-from .search import search_web
+from .search import SearchResult, search_web
 from .security import FetchError, FetchResult, looks_like_url, normalize_url, safe_fetch
 
 StartResponse = Callable[[str, list[tuple[str, str]]], object]
@@ -36,10 +35,12 @@ class Web2WapApp:
     ) -> None:
         self.config = config or Config.from_env()
         self._fetcher = fetcher or safe_fetch
+        # Keyed by full normalized URL + mode + img flag (collision-proof)
         self.docs = TTLCache(
             max_size=self.config.cache_max_docs,
             ttl=self.config.cache_ttl,
         )
+        self.search_cache = TTLCache(max_size=64, ttl=120)
         self.doc_urls = TokenStore(max_size=self.config.cache_max_links)
         self.links = TokenStore(max_size=self.config.cache_max_links)
         self.img_tokens = TokenStore(max_size=self.config.cache_max_links)
@@ -74,12 +75,15 @@ class Web2WapApp:
             ("Content-Length", str(len(body))),
             ("Cache-Control", "no-cache"),
             ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "DENY"),
+            ("Referrer-Policy", "no-referrer"),
+            (
+                "Content-Security-Policy",
+                "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'",
+            ),
         ]
         start_response(status, headers)
         return [body]
-
-    def _doc_id(self, url: str) -> str:
-        return hashlib.blake2b(url.encode("utf-8"), digest_size=4).hexdigest()
 
     def _fetch_and_convert(
         self,
@@ -89,15 +93,10 @@ class Web2WapApp:
         include_images: bool,
     ) -> tuple[str, Document]:
         norm = normalize_url(raw_url)
-        doc_id = self._doc_id(norm)
-        self.doc_urls.shorten(norm)
-        # Keep doc_id -> url mapping under doc_id directly too
-        self.links.shorten(norm)
-
-        cache_key = f"{doc_id}:{mode}:{int(include_images)}"
+        cache_key = f"{norm}\x00{mode}\x00{int(include_images)}"
         cached = self.docs.get(cache_key)
         if cached is not None:
-            return doc_id, cached
+            return cached  # (final_doc_id, Document)
 
         res = self._fetcher(
             norm,
@@ -107,8 +106,7 @@ class Web2WapApp:
             allow_private=self.config.allow_private_ips,
             user_agent=self.config.user_agent,
         )
-        final_id = self._doc_id(res.url)
-        self.doc_urls.shorten(res.url)
+        final_id = self.doc_urls.shorten(res.url)
         self.links.shorten(res.url)
 
         if res.content_type in {"text/html", "application/xhtml+xml", "application/xml"}:
@@ -124,11 +122,44 @@ class Web2WapApp:
         else:
             raise FetchError(f"Unsupported content type: {res.content_type}")
 
-        final_key = f"{final_id}:{mode}:{int(include_images)}"
-        self.docs.set(final_key, doc)
-        if final_id != doc_id:
-            self.docs.set(cache_key, doc)
-        return final_id, doc
+        entry = (final_id, doc)
+        final_key = f"{res.url}\x00{mode}\x00{int(include_images)}"
+        self.docs.set(final_key, entry)
+        if final_key != cache_key:
+            self.docs.set(cache_key, entry)
+        return entry
+
+    def _search_cached(self, query: str) -> list[SearchResult]:
+        key = query.strip().lower()
+        cached = self.search_cache.get(key)
+        if cached is not None:
+            return cached
+        results = search_web(
+            query,
+            timeout=self.config.timeout,
+            max_redirects=self.config.max_redirects,
+            user_agent=self.config.user_agent,
+            allow_private=self.config.allow_private_ips,
+            fetcher=self._fetcher,
+        )
+        self.search_cache.set(key, results)
+        return results
+
+    def _link_query_suffix(
+        self,
+        *,
+        mode: str,
+        show_images: bool,
+        forced_fmt: str,
+    ) -> str:
+        extra: dict[str, str] = {}
+        if mode == "full":
+            extra["m"] = "full"
+        if show_images:
+            extra["img"] = "1"
+        if forced_fmt:
+            extra["fmt"] = forced_fmt
+        return ("?" + urllib.parse.urlencode(extra)) if extra else ""
 
     def _make_link_builder(
         self,
@@ -137,14 +168,9 @@ class Web2WapApp:
         show_images: bool,
         forced_fmt: str,
     ) -> Callable[[str], str]:
-        extra: dict[str, str] = {}
-        if mode == "full":
-            extra["m"] = "full"
-        if show_images:
-            extra["img"] = "1"
-        if forced_fmt:
-            extra["fmt"] = forced_fmt
-        suffix = ("?" + urllib.parse.urlencode(extra)) if extra else ""
+        suffix = self._link_query_suffix(
+            mode=mode, show_images=show_images, forced_fmt=forced_fmt
+        )
 
         def build(target_url: str) -> str:
             tok = self.links.shorten(target_url)
@@ -164,6 +190,7 @@ class Web2WapApp:
         start_response: StartResponse,
         *,
         url: str,
+        accept: str,
         markup: str,
         forced_fmt: str,
         mode: str,
@@ -173,12 +200,20 @@ class Web2WapApp:
         doc_id, doc = self._fetch_and_convert(
             url, mode=mode, include_images=show_images
         )
-        max_chars = (
+        suffix = self._link_query_suffix(
+            mode=mode, show_images=show_images, forced_fmt=forced_fmt
+        )
+        # Account for real XML-escaped link tag overhead: <a href="/l/12345678..."></a>
+        escaped_suffix_len = len(suffix.replace("&", "&amp;"))
+        link_overhead = 28 + escaped_suffix_len
+        max_bytes = (
             self.config.wml_chunk_chars
             if markup == "wml"
             else self.config.html_chunk_chars
         )
-        chunk, cur_page, total_pages = paginate_blocks(doc.blocks, page, max_chars)
+        chunk, cur_page, total_pages = paginate_blocks(
+            doc.blocks, page, max_bytes, link_overhead=link_overhead
+        )
         body = render_document(
             markup,
             doc,
@@ -195,7 +230,9 @@ class Web2WapApp:
             img_url=self._make_img_builder(),
         )
         return self._response(
-            start_response, body.encode("utf-8"), content_type_for(markup)
+            start_response,
+            body.encode("utf-8"),
+            content_type_for(markup, accept),
         )
 
     def __call__(
@@ -203,10 +240,11 @@ class Web2WapApp:
     ) -> Iterable[bytes]:
         path = environ.get("PATH_INFO", "/") or "/"
         params = self._read_params(environ)
+        accept = environ.get("HTTP_ACCEPT", "")
         forced_fmt = params.get("fmt", "").strip().lower()
         if forced_fmt not in {"wml", "xhtml", "html"}:
             forced_fmt = ""
-        markup = detect_markup(environ.get("HTTP_ACCEPT", ""), forced_fmt)
+        markup = detect_markup(accept, forced_fmt)
         mode = "full" if params.get("m") == "full" else "reader"
         show_images = params.get("img") == "1"
         try:
@@ -231,7 +269,9 @@ class Web2WapApp:
                     ),
                 )
                 return self._response(
-                    start_response, body.encode("utf-8"), content_type_for(markup)
+                    start_response,
+                    body.encode("utf-8"),
+                    content_type_for(markup, accept),
                 )
 
             if path == "/go":
@@ -242,18 +282,14 @@ class Web2WapApp:
                     return self._render_page_response(
                         start_response,
                         url=raw,
+                        accept=accept,
                         markup=markup,
                         forced_fmt=forced_fmt,
                         mode=mode,
                         show_images=show_images,
                         page=page,
                     )
-                results = search_web(
-                    raw,
-                    timeout=self.config.timeout,
-                    user_agent=self.config.user_agent,
-                    allow_private=self.config.allow_private_ips,
-                )
+                results = self._search_cached(raw)
                 body = render_search_results(
                     markup,
                     raw,
@@ -267,19 +303,16 @@ class Web2WapApp:
                     per_page=4 if markup == "wml" else 8,
                 )
                 return self._response(
-                    start_response, body.encode("utf-8"), content_type_for(markup)
+                    start_response,
+                    body.encode("utf-8"),
+                    content_type_for(markup, accept),
                 )
 
             if path == "/s":
                 query = params.get("q", "").strip()
                 if not query:
                     raise FetchError("Type search words first.")
-                results = search_web(
-                    query,
-                    timeout=self.config.timeout,
-                    user_agent=self.config.user_agent,
-                    allow_private=self.config.allow_private_ips,
-                )
+                results = self._search_cached(query)
                 body = render_search_results(
                     markup,
                     query,
@@ -293,7 +326,9 @@ class Web2WapApp:
                     per_page=4 if markup == "wml" else 8,
                 )
                 return self._response(
-                    start_response, body.encode("utf-8"), content_type_for(markup)
+                    start_response,
+                    body.encode("utf-8"),
+                    content_type_for(markup, accept),
                 )
 
             if path.startswith("/l/"):
@@ -304,6 +339,7 @@ class Web2WapApp:
                 return self._render_page_response(
                     start_response,
                     url=target,
+                    accept=accept,
                     markup=markup,
                     forced_fmt=forced_fmt,
                     mode=mode,
@@ -319,6 +355,7 @@ class Web2WapApp:
                 return self._render_page_response(
                     start_response,
                     url=target,
+                    accept=accept,
                     markup=markup,
                     forced_fmt=forced_fmt,
                     mode=mode,
@@ -328,7 +365,8 @@ class Web2WapApp:
 
             if path == "/img":
                 tok = params.get("t", "").strip()
-                fmt = params.get("f", "jpg").strip().lower()
+                raw_fmt = params.get("f", "jpg").strip().lower()
+                fmt = raw_fmt if raw_fmt in {"jpg", "gif", "wbmp"} else "jpg"
                 src = self.img_tokens.resolve(tok)
                 if not src:
                     return self._response(
@@ -339,21 +377,38 @@ class Web2WapApp:
                 if cached_img is not None:
                     data, ctype = cached_img
                     return self._response(start_response, data, ctype)
-                res = self._fetcher(
-                    src,
-                    timeout=self.config.timeout,
-                    max_bytes=self.config.max_bytes,
-                    max_redirects=self.config.max_redirects,
-                    allow_private=self.config.allow_private_ips,
-                    user_agent=self.config.user_agent,
-                    accept="image/*",
-                )
-                data, ctype = transcode_image(
-                    res.body,
-                    fmt=fmt,
-                    max_width=self.config.img_max_width,
-                    max_height=self.config.img_max_height,
-                )
+                try:
+                    res = self._fetcher(
+                        src,
+                        timeout=self.config.timeout,
+                        max_bytes=self.config.max_bytes,
+                        max_redirects=self.config.max_redirects,
+                        allow_private=self.config.allow_private_ips,
+                        user_agent=self.config.user_agent,
+                        accept="image/*",
+                    )
+                    if not res.content_type.startswith("image/"):
+                        raise ImageError("Remote resource is not an image.")
+                    data, ctype = transcode_image(
+                        res.body,
+                        fmt=fmt,
+                        max_width=self.config.img_max_width,
+                        max_height=self.config.img_max_height,
+                    )
+                except FetchError as exc:
+                    return self._response(
+                        start_response,
+                        str(exc).encode("utf-8"),
+                        "text/plain; charset=utf-8",
+                        "502 Bad Gateway",
+                    )
+                except ImageError as exc:
+                    return self._response(
+                        start_response,
+                        str(exc).encode("utf-8"),
+                        "text/plain; charset=utf-8",
+                        "415 Unsupported Media Type",
+                    )
                 self.img_cache.set(ikey, (data, ctype))
                 return self._response(start_response, data, ctype)
 
@@ -366,7 +421,7 @@ class Web2WapApp:
             return self._response(
                 start_response,
                 body.encode("utf-8"),
-                content_type_for(markup),
+                content_type_for(markup, accept),
                 "404 Not Found",
             )
         except (FetchError, ImageError) as exc:
@@ -379,7 +434,7 @@ class Web2WapApp:
             return self._response(
                 start_response,
                 body.encode("utf-8"),
-                content_type_for(markup),
+                content_type_for(markup, accept),
                 "200 OK",  # WAP 1.x browsers often hide custom error text on 4xx/5xx
             )
 

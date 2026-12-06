@@ -17,6 +17,7 @@ from .convert import (
     Rule,
     Run,
     TextRun,
+    strip_illegal_xml,
 )
 from .search import SearchResult
 
@@ -35,6 +36,7 @@ XHTML_HEAD = (
 
 HTML_HEAD = "<!DOCTYPE html>\n<html>\n"
 
+# Strictly WAP CSS 1.0 / CSS Mobile Profile 1.0 compatible (no attribute selectors or max-width)
 LITE_CSS = (
     "body{margin:0;padding:0;background:#f4f4ef;color:#111;font-family:sans-serif;font-size:small}"
     ".hd{background:#124191;color:#fff;padding:4px 6px;font-weight:bold;border-bottom:2px solid #0b2654}"
@@ -46,22 +48,26 @@ LITE_CSS = (
     "ul{margin:4px 0 6px 16px;padding:0}"
     "li{margin:0 0 3px 0}"
     "a{color:#124191}"
-    "img{border:0;max-width:100%}"
+    "img{border:0}"
+    ".q{width:92%}"
     ".nav{background:#e4e8f0;padding:4px 6px;border-top:1px solid #b8c2d4;font-size:x-small}"
     ".ft{background:#124191;color:#d9e2f3;padding:4px 6px;font-size:x-small;text-align:center}"
     ".ft a{color:#9bbc0f}"
     ".err{background:#fde8e8;border:1px solid #c53030;color:#742a2a;padding:6px;margin:4px 0}"
-    "input[type=text]{width:92%;max-width:340px}"
 )
 
 DESKTOP_CSS = (
     "html{background:#e8eaef}"
     "body{max-width:520px;margin:12px auto;border:2px solid #111;background:#f4f4ef;"
     "font-size:15px;line-height:1.45}"
+    "img{max-width:100%}"
+    ".q{max-width:340px}"
     ".hd{padding:8px 10px;font-size:16px}"
     ".bar,.nav,.ft{font-size:12px;padding:6px 10px}"
     ".wrap{padding:10px}"
 )
+
+WML_MAX_DECK_BYTES = 1320
 
 BOOKMARKS = [
     ("Wikipedia", "https://en.wikipedia.org/wiki/Main_Page"),
@@ -72,37 +78,83 @@ BOOKMARKS = [
 ]
 
 
+def _parse_accept(accept: str) -> dict[str, float]:
+    """Parse HTTP Accept header into {mime_type: q_value}."""
+    out: dict[str, float] = {}
+    for item in (accept or "").split(","):
+        parts = [p.strip() for p in item.split(";") if p.strip()]
+        if not parts:
+            continue
+        mime = parts[0].lower()
+        q = 1.0
+        for p in parts[1:]:
+            if p.lower().startswith("q="):
+                try:
+                    q = float(p.split("=", 1)[1])
+                except ValueError:
+                    q = 1.0
+        out[mime] = max(out.get(mime, 0.0), q)
+    return out
+
+
 def detect_markup(accept: str, forced: str = "") -> str:
-    """Choose 'wml', 'xhtml', or 'html' from override or HTTP Accept header."""
+    """Choose 'wml', 'xhtml', or 'html' respecting WAP MIME types and q-values."""
     f = forced.strip().lower()
     if f in {"wml", "xhtml", "html"}:
         return f
-    acc = (accept or "").lower()
-    if "application/vnd.wap.xhtml+xml" in acc:
-        return "xhtml"
-    if "text/html" in acc:
-        return "html"
-    if "application/xhtml+xml" in acc:
-        return "xhtml"
-    if "text/vnd.wap.wml" in acc:
+    parsed = _parse_accept(accept)
+    if not parsed:
         return "wml"
+
+    q_wap_xhtml = parsed.get("application/vnd.wap.xhtml+xml", 0.0)
+    q_xhtml = parsed.get("application/xhtml+xml", 0.0)
+    q_wml = max(
+        parsed.get("text/vnd.wap.wml", 0.0),
+        parsed.get("application/vnd.wap.wmlc", 0.0),
+    )
+    q_html = parsed.get("text/html", 0.0)
+
+    # WAP 2.0 phones explicitly advertise application/vnd.wap.xhtml+xml
+    if q_wap_xhtml > 0:
+        return "xhtml"
+    # Phones advertising WAP (WML) + XHTML (e.g. Sony Ericsson T610, Nokia 3510i)
+    if q_wml > 0:
+        if q_xhtml > 0 and q_xhtml >= q_wml:
+            return "xhtml"
+        if q_html > q_wml:
+            return "html"
+        return "wml"
+    # Modern desktop / smartphone browsers advertise text/html without WAP MIME types
+    if q_html > 0:
+        return "html"
+    if q_xhtml > 0:
+        return "xhtml"
     return "wml"
 
 
-def content_type_for(markup: str) -> str:
-    return {
-        "wml": "text/vnd.wap.wml; charset=utf-8",
-        "xhtml": "application/vnd.wap.xhtml+xml; charset=utf-8",
-    }.get(markup, "text/html; charset=utf-8")
+def content_type_for(markup: str, accept: str = "") -> str:
+    if markup == "wml":
+        return "text/vnd.wap.wml; charset=utf-8"
+    if markup == "xhtml":
+        acc = (accept or "").lower()
+        if (
+            "application/xhtml+xml" in acc
+            and "application/vnd.wap.xhtml+xml" not in acc
+        ):
+            return "application/xhtml+xml; charset=utf-8"
+        return "application/vnd.wap.xhtml+xml; charset=utf-8"
+    return "text/html; charset=utf-8"
 
 
 def wml_esc(text: str) -> str:
-    """Escape XML entities AND WML '$' variable sigils."""
-    return _html_escape(text, quote=True).replace("$", "$$")
+    """Strip XML 1.0 illegal chars, escape XML entities, and double '$' for WML."""
+    clean = strip_illegal_xml(text)
+    return _html_escape(clean, quote=True).replace("$", "$$")
 
 
 def html_esc(text: str) -> str:
-    return _html_escape(text, quote=True)
+    """Strip XML 1.0 illegal chars and escape HTML/XML entities."""
+    return _html_escape(strip_illegal_xml(text), quote=True)
 
 
 def _qs(params: dict[str, str | int | None]) -> str:
@@ -152,7 +204,6 @@ def _wrap_html(
     *,
     bar_html: str = "",
     nav_html: str = "",
-    forced_fmt: str = "",
     home_href: str = "/",
     switch_base: str = "/",
     switch_params: dict[str, str | int | None] | None = None,
@@ -217,7 +268,7 @@ def render_home(
             f'<card id="home" title="{wml_esc(site_title[:24])}">\n'
             f"<p><b>{wml_esc(site_title)}</b><br/>\n"
             f"URL or search:<br/>\n"
-            f'<input name="q" emptyok="false"/><br/>\n'
+            f'<input name="q" title="URL or search" emptyok="false"/><br/>\n'
             f'<anchor>Go<go href="/go" method="get">'
             f'<postfield name="q" value="$(q)"/>{fmt_field}'
             f"</go></anchor></p>\n"
@@ -225,6 +276,7 @@ def render_home(
             f"</card>\n</wml>\n"
         )
 
+    # XHTML-MP 1.0 forbids bare <input> as a direct child of <form>; place inside <p>
     hidden_fmt = (
         f'<input type="hidden" name="fmt" value="{html_esc(forced_fmt)}"/>'
         if forced_fmt
@@ -237,8 +289,7 @@ def render_home(
     body = (
         "<p>Type a website address or search words:</p>"
         '<form action="/go" method="get">'
-        f"{hidden_fmt}"
-        '<p><input type="text" name="q" value=""/> '
+        f'<p>{hidden_fmt}<input type="text" class="q" name="q" value=""/> '
         '<input type="submit" value="Go"/></p>'
         "<p>Mode: "
         '<select name="m">'
@@ -257,7 +308,6 @@ def render_home(
         site_title,
         site_title,
         body,
-        forced_fmt=forced_fmt,
         home_href="/" + _qs({"fmt": forced_fmt}),
         switch_base="/",
     )
@@ -278,12 +328,12 @@ def render_error(
             f"<wml>\n"
             f'<card id="err" title="Error">\n'
             f'<do type="prev" label="Back"><prev/></do>\n'
-            f"<p><b>Error</b><br/>{wml_esc(message)}</p>\n"
+            f"<p><b>Error</b><br/>{wml_esc(message[:200])}</p>\n"
             f'<p><a href="{wml_esc(home_href)}">Home</a></p>\n'
             f"</card>\n</wml>\n"
         )
     body = (
-        f'<div class="err"><b>Error:</b> {html_esc(message)}</div>'
+        f'<div class="err"><b>Error:</b> {html_esc(message[:400])}</div>'
         f'<p><a href="{html_esc(home_href)}">Back to {html_esc(site_title)}</a></p>'
     )
     return _wrap_html(
@@ -291,7 +341,6 @@ def render_error(
         f"Error - {site_title}",
         site_title,
         body,
-        forced_fmt=forced_fmt,
         home_href=home_href,
         switch_base="/",
     )
@@ -314,35 +363,44 @@ def render_search_results(
     start = (page - 1) * per_page
     slice_res = results[start : start + per_page]
     home_href = "/" + _qs({"fmt": forced_fmt})
+    short_q = query[:80]
 
     def page_href(p: int) -> str:
-        return "/s" + _qs({"q": query, "p": p, "fmt": forced_fmt})
+        return "/s" + _qs({"q": short_q, "p": p, "fmt": forced_fmt})
 
     if markup == "wml":
-        items: list[str] = []
-        if not slice_res:
-            items.append("<p>No results found.</p>")
-        else:
-            for r in slice_res:
-                href = wml_esc(link_url(r.url))
-                snip = f"<br/>{wml_esc(r.snippet[:90])}" if r.snippet else ""
-                items.append(f'<p><a href="{href}">{wml_esc(r.title[:55])}</a>{snip}</p>')
         nav_parts: list[str] = []
         if page > 1:
             nav_parts.append(f'<a href="{wml_esc(page_href(page - 1))}">Prev</a>')
         if page < total_pages:
             nav_parts.append(f'<a href="{wml_esc(page_href(page + 1))}">Next</a>')
         nav_parts.append(f'<a href="{wml_esc(home_href)}">Home</a>')
-        return (
+
+        prefix = (
             f"{WML_HEAD}"
             f"<wml>\n"
-            f'<card id="sr" title="Search {page}/{total_pages}">\n'
+            f'<card id="sr" title="{page}/{total_pages} Search">\n'
             f'<do type="prev" label="Back"><prev/></do>\n'
-            f"<p><b>Search:</b> {wml_esc(query[:40])}</p>\n"
-            + "\n".join(items)
-            + f"\n<p>{' | '.join(nav_parts)}</p>\n"
-            f"</card>\n</wml>\n"
+            f"<p><b>Search:</b> {wml_esc(query[:36])}</p>\n"
         )
+        suffix = f"\n<p>{' | '.join(nav_parts)}</p>\n</card>\n</wml>\n"
+
+        items: list[str] = []
+        if not slice_res:
+            items.append("<p>No results found.</p>")
+        else:
+            budget = WML_MAX_DECK_BYTES - len(prefix.encode("utf-8")) - len(suffix.encode("utf-8"))
+            used = 0
+            for r in slice_res:
+                href = wml_esc(link_url(r.url))
+                snip = f"<br/>{wml_esc(r.snippet[:75])}" if r.snippet else ""
+                item = f'<p><a href="{href}">{wml_esc(r.title[:50])}</a>{snip}</p>'
+                item_bytes = len(item.encode("utf-8")) + 1
+                if items and used + item_bytes > budget:
+                    break
+                items.append(item)
+                used += item_bytes
+        return prefix + "\n".join(items) + suffix
 
     parts: list[str] = [f"<h1>Search: {html_esc(query)}</h1>"]
     if not slice_res:
@@ -371,10 +429,9 @@ def render_search_results(
         site_title,
         "\n".join(parts),
         nav_html=" | ".join(nav_links),
-        forced_fmt=forced_fmt,
         home_href=home_href,
         switch_base="/s",
-        switch_params={"q": query, "p": page},
+        switch_params={"q": short_q, "p": page},
     )
 
 
@@ -398,7 +455,7 @@ def render_document(
     other_mode_label = "Full" if doc.mode == "reader" else "Reader"
     img_flag = "1" if show_images else "0"
     toggle_img_flag = "0" if show_images else "1"
-    toggle_img_label = "No img" if show_images else "Images"
+    toggle_img_label = "No img" if show_images else "Pics"
 
     def doc_href(
         p: int = page,
@@ -415,6 +472,27 @@ def render_document(
         )
 
     if markup == "wml":
+        nav: list[str] = []
+        if page > 1:
+            nav.append(f'<a href="{wml_esc(doc_href(p=page - 1))}">Prev</a>')
+        nav.append(f"{page}/{total_pages}")
+        if page < total_pages:
+            nav.append(f'<a href="{wml_esc(doc_href(p=page + 1))}">Next</a>')
+        tools = [
+            f'<a href="{wml_esc(doc_href(p=1, m=other_mode))}">{other_mode_label}</a>',
+            f'<a href="{wml_esc(doc_href(p=1, im=toggle_img_flag))}">{toggle_img_label}</a>',
+            f'<a href="{wml_esc(home_href)}">Home</a>',
+        ]
+        # Page indicator first so 96px screens always keep pagination visible
+        card_title = f"{page}/{total_pages} {doc.title[:14]}"
+        prefix = (
+            f"{WML_HEAD}"
+            f"<wml>\n"
+            f'<card id="d" title="{wml_esc(card_title)}">\n'
+            f'<do type="prev" label="Back"><prev/></do>\n'
+        )
+        suffix = f"\n<p>{' | '.join(nav)}<br/>{' | '.join(tools)}</p>\n</card>\n</wml>\n"
+
         out: list[str] = []
         if page == 1:
             out.append(f"<p><b>{wml_esc(doc.title[:50])}</b></p>")
@@ -436,26 +514,7 @@ def render_document(
             elif isinstance(blk, Rule):
                 out.append("<p>---</p>")
 
-        nav: list[str] = []
-        if page > 1:
-            nav.append(f'<a href="{wml_esc(doc_href(p=page - 1))}">Prev</a>')
-        nav.append(f"{page}/{total_pages}")
-        if page < total_pages:
-            nav.append(f'<a href="{wml_esc(doc_href(p=page + 1))}">Next</a>')
-        tools = [
-            f'<a href="{wml_esc(doc_href(p=1, m=other_mode))}">{other_mode_label}</a>',
-            f'<a href="{wml_esc(home_href)}">Home</a>',
-        ]
-        card_title = f"{doc.title[:16]} {page}/{total_pages}"
-        return (
-            f"{WML_HEAD}"
-            f"<wml>\n"
-            f'<card id="d" title="{wml_esc(card_title)}">\n'
-            f'<do type="prev" label="Back"><prev/></do>\n'
-            + "\n".join(out)
-            + f"\n<p>{' | '.join(nav)}<br/>{' | '.join(tools)}</p>\n"
-            f"</card>\n</wml>\n"
-        )
+        return prefix + "\n".join(out) + suffix
 
     # XHTML-MP / lite HTML
     img_fmt = "gif" if markup == "xhtml" else "jpg"
@@ -514,7 +573,6 @@ def render_document(
         "\n".join(body_parts),
         bar_html=bar,
         nav_html=" | ".join(nav_parts),
-        forced_fmt=forced_fmt,
         home_href=home_href,
         switch_base=f"/p/{doc_id}",
         switch_params={

@@ -8,7 +8,7 @@ import unittest
 
 from PIL import Image
 
-from web2wap.images import transcode_image
+from web2wap.images import ImageError, transcode_image
 
 
 def _make_png(w: int, h: int, mode: str = "RGBA") -> bytes:
@@ -35,14 +35,26 @@ class ImageTests(unittest.TestCase):
             self.assertEqual(im.format, "GIF")
             self.assertEqual(im.size, (96, 96))
 
+    def test_wbmp_capped_to_nokia_screen_size(self):
+        raw = _make_png(400, 400, "RGB")
+        out, ctype = transcode_image(raw, fmt="wbmp", max_width=120, max_height=120)
+        self.assertEqual(ctype, "image/vnd.wap.wbmp")
+        # Square image capped to 64x64 for 96x64 Nokia screen -> 516 bytes
+        self.assertEqual(out[:4], bytes([0x00, 0x00, 64, 64]))
+        self.assertEqual(len(out), 4 + math.ceil(64 / 8) * 64)
+
     def test_wbmp_binary_format(self):
         raw = _make_png(200, 100, "RGB")
         out, ctype = transcode_image(raw, fmt="wbmp", max_width=80, max_height=80)
         self.assertEqual(ctype, "image/vnd.wap.wbmp")
-        # Header: Type=0x00, FixHeader=0x00, width=80 (0x50), height=40 (0x28)
         self.assertEqual(out[:4], bytes([0x00, 0x00, 80, 40]))
         expected_pixels = math.ceil(80 / 8) * 40
         self.assertEqual(len(out), 4 + expected_pixels)
+
+    def test_rejects_oversized_dimensions(self):
+        raw = _make_png(5000, 100, "RGB")
+        with self.assertRaises(ImageError):
+            transcode_image(raw, fmt="jpg")
 
 
 if __name__ == "__main__":

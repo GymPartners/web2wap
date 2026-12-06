@@ -16,4 +16,5 @@ USER web2wap
 
 EXPOSE 8080
 
-CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "2", "--threads", "4", "web2wap.wsgi:app"]
+# Single worker with multiple threads keeps the in-memory link/page TokenStore shared.
+CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "1", "--threads", "8", "web2wap.wsgi:app"]

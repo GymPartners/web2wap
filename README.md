@@ -35,10 +35,10 @@ Open `http://localhost:8080/` in your browser, or preview the WAP outputs direct
 - `http://localhost:8080/?fmt=xhtml` — XHTML-MP 1.0 (WAP 2.0)
 - `http://localhost:8080/?fmt=html` — Lite HTML
 
-For production with Gunicorn:
+For production with Gunicorn (keep `--workers 1` with multiple threads so the in-memory link token cache is shared):
 
 ```bash
-gunicorn --bind 0.0.0.0:8080 --workers 2 --threads 4 web2wap.wsgi:app
+gunicorn --bind 0.0.0.0:8080 --workers 1 --threads 8 web2wap.wsgi:app
 ```
 
 ## Quick start (Docker)

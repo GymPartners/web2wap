@@ -15,6 +15,10 @@ class ThreadingWSGIServer(socketserver.ThreadingMixIn, WSGIServer):
 
 
 class QuietHandler(WSGIRequestHandler):
+    def setup(self) -> None:
+        self.request.settimeout(15)
+        super().setup()
+
     def log_message(self, format: str, *args) -> None:
         print(f"{self.address_string()} - {format % args}", flush=True)
 

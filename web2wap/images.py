@@ -6,8 +6,11 @@ import io
 
 from PIL import Image, ImageOps
 
-# Guard against decompression bombs
-Image.MAX_IMAGE_PIXELS = 25_000_000
+# Guard against decompression bombs and huge RAM spikes
+Image.MAX_IMAGE_PIXELS = 12_000_000
+MAX_SOURCE_DIMENSION = 4096
+WBMP_MAX_WIDTH = 96
+WBMP_MAX_HEIGHT = 64
 
 
 class ImageError(Exception):
@@ -68,20 +71,34 @@ def transcode_image(
     if fmt not in {"jpg", "gif", "wbmp"}:
         fmt = "jpg"
 
+    if fmt == "wbmp":
+        max_width = min(max_width, WBMP_MAX_WIDTH)
+        max_height = min(max_height, WBMP_MAX_HEIGHT)
+
     try:
         with Image.open(io.BytesIO(data)) as im:
-            im = ImageOps.exif_transpose(im)
-            # Flatten transparency onto white background
-            if im.mode in {"RGBA", "LA"} or (
-                im.mode == "P" and "transparency" in im.info
+            if im.width > MAX_SOURCE_DIMENSION or im.height > MAX_SOURCE_DIMENSION:
+                raise ImageError("Image dimensions are too large.")
+            if im.format == "JPEG":
+                im.draft("RGB", (max_width * 2, max_height * 2))
+
+            # Shrink BEFORE RGBA/alpha flattening to prevent huge RAM amplification
+            work = im.copy()
+            work.thumbnail((max_width * 2, max_height * 2), Image.Resampling.BILINEAR)
+            work = ImageOps.exif_transpose(work)
+
+            if work.mode in {"RGBA", "LA"} or (
+                work.mode == "P" and "transparency" in work.info
             ):
-                rgba = im.convert("RGBA")
+                rgba = work.convert("RGBA")
                 bg = Image.new("RGB", rgba.size, (255, 255, 255))
                 bg.paste(rgba, mask=rgba.split()[3])
                 work = bg
             else:
-                work = im.convert("RGB")
+                work = work.convert("RGB")
             work.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
+    except ImageError:
+        raise
     except Exception as exc:
         raise ImageError("Could not decode image.") from exc
 
