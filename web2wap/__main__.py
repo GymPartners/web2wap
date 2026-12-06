@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import socketserver
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
 from .app import create_app
 from .config import Config
+
+_LOG_SAFE_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class ThreadingWSGIServer(socketserver.ThreadingMixIn, WSGIServer):
@@ -20,7 +23,9 @@ class QuietHandler(WSGIRequestHandler):
         super().setup()
 
     def log_message(self, format: str, *args) -> None:
-        print(f"{self.address_string()} - {format % args}", flush=True)
+        # Strip control characters to prevent log/CRLF injection (OWASP A09)
+        msg = _LOG_SAFE_RE.sub(" ", format % args)[:240]
+        print(f"{self.address_string()} - {msg}", flush=True)
 
 
 def main() -> None:

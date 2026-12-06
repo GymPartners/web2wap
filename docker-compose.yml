@@ -3,6 +3,14 @@ services:
     build: .
     container_name: web2wap
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    mem_limit: 256m
     ports:
       - "8080:8080"
     environment:
@@ -11,4 +19,6 @@ services:
       WEB2WAP_HTML_CHUNK: "4000"
       WEB2WAP_IMG_MAX_WIDTH: "120"
       WEB2WAP_IMG_MAX_HEIGHT: "120"
+      WEB2WAP_ALLOWED_PORTS: "80,443"
+      WEB2WAP_RATE_LIMIT: "60"
       WEB2WAP_ALLOW_PRIVATE: "false"

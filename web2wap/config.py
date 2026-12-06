@@ -23,6 +23,24 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+def _env_ports(name: str, default: tuple[int, ...]) -> tuple[int, ...]:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    ports: list[int] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            p = int(item)
+        except ValueError:
+            continue
+        if 1 <= p <= 65535 and p not in ports:
+            ports.append(p)
+    return tuple(ports) if ports else default
+
+
 @dataclass(frozen=True)
 class Config:
     host: str = "0.0.0.0"
@@ -39,6 +57,9 @@ class Config:
     cache_max_docs: int = 128
     cache_max_links: int = 4096
     allow_private_ips: bool = False
+    allowed_ports: tuple[int, ...] = (80, 443)
+    rate_limit_per_min: int = 60
+    trust_proxy_headers: bool = False
     user_agent: str = (
         "Mozilla/5.0 (compatible; web2wap/0.1; +https://github.com/GymPartners/web2wap)"
     )
@@ -60,5 +81,10 @@ class Config:
             cache_max_docs=_env_int("WEB2WAP_CACHE_MAX_DOCS", cls.cache_max_docs),
             cache_max_links=_env_int("WEB2WAP_CACHE_MAX_LINKS", cls.cache_max_links),
             allow_private_ips=_env_bool("WEB2WAP_ALLOW_PRIVATE", cls.allow_private_ips),
+            allowed_ports=_env_ports("WEB2WAP_ALLOWED_PORTS", cls.allowed_ports),
+            rate_limit_per_min=_env_int("WEB2WAP_RATE_LIMIT", cls.rate_limit_per_min),
+            trust_proxy_headers=_env_bool(
+                "WEB2WAP_TRUST_PROXY", cls.trust_proxy_headers
+            ),
             user_agent=os.environ.get("WEB2WAP_USER_AGENT", cls.user_agent),
         )

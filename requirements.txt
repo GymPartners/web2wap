@@ -1,5 +1,6 @@
-beautifulsoup4>=4.12,<5
-lxml>=5.0,<6
-Pillow>=10.0,<12
-requests>=2.31,<3
-gunicorn>=21.2,<24
+beautifulsoup4>=4.12.3,<5
+lxml>=5.2.2,<6
+Pillow>=10.4.0,<12
+requests>=2.32.3,<3
+urllib3>=2.2.2,<3
+gunicorn>=23.0.0,<24

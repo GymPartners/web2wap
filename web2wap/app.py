@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import sys
 import urllib.parse
 from typing import Callable, Iterable
 
 from . import __version__
-from .cache import TokenStore, TTLCache
+from .cache import RateLimiter, TokenStore, TTLCache
 from .config import Config
 from .convert import Document, convert_html, convert_plaintext, paginate_blocks
 from .images import ImageError, transcode_image
@@ -23,6 +24,7 @@ from .search import SearchResult, search_web
 from .security import FetchError, FetchResult, looks_like_url, normalize_url, safe_fetch
 
 StartResponse = Callable[[str, list[tuple[str, str]]], object]
+ALLOWED_METHODS = {"GET", "POST", "HEAD"}
 
 
 class Web2WapApp:
@@ -45,6 +47,15 @@ class Web2WapApp:
         self.links = TokenStore(max_size=self.config.cache_max_links)
         self.img_tokens = TokenStore(max_size=self.config.cache_max_links)
         self.img_cache = TTLCache(max_size=64, ttl=self.config.cache_ttl)
+        self.rate_limiter = RateLimiter(max_per_min=self.config.rate_limit_per_min)
+
+    def _client_id(self, environ: dict) -> str:
+        if self.config.trust_proxy_headers:
+            for hdr in ("HTTP_X_WAP_NETWORK_CLIENT_IP", "HTTP_X_REAL_IP"):
+                val = (environ.get(hdr) or "").strip()
+                if val:
+                    return val[:64]
+        return (environ.get("REMOTE_ADDR") or "unknown")[:64]
 
     def _read_params(self, environ: dict) -> dict[str, str]:
         qs = urllib.parse.parse_qs(
@@ -69,21 +80,28 @@ class Web2WapApp:
         body: bytes,
         content_type: str,
         status: str = "200 OK",
+        *,
+        is_head: bool = False,
+        extra_headers: list[tuple[str, str]] | None = None,
     ) -> Iterable[bytes]:
         headers = [
             ("Content-Type", content_type),
             ("Content-Length", str(len(body))),
-            ("Cache-Control", "no-cache"),
+            ("Cache-Control", "no-cache, no-store, private"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "no-referrer"),
+            ("Cross-Origin-Resource-Policy", "same-origin"),
+            ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
             (
                 "Content-Security-Policy",
                 "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'",
             ),
         ]
+        if extra_headers:
+            headers.extend(extra_headers)
         start_response(status, headers)
-        return [body]
+        return [b""] if is_head else [body]
 
     def _fetch_and_convert(
         self,
@@ -92,11 +110,14 @@ class Web2WapApp:
         mode: str,
         include_images: bool,
     ) -> tuple[str, Document]:
-        norm = normalize_url(raw_url)
+        effective_ports = (
+            None if self.config.allow_private_ips else self.config.allowed_ports
+        )
+        norm = normalize_url(raw_url, allowed_ports=effective_ports)
         cache_key = f"{norm}\x00{mode}\x00{int(include_images)}"
         cached = self.docs.get(cache_key)
         if cached is not None:
-            return cached  # (final_doc_id, Document)
+            return cached
 
         res = self._fetcher(
             norm,
@@ -104,6 +125,7 @@ class Web2WapApp:
             max_bytes=self.config.max_bytes,
             max_redirects=self.config.max_redirects,
             allow_private=self.config.allow_private_ips,
+            allowed_ports=self.config.allowed_ports,
             user_agent=self.config.user_agent,
         )
         final_id = self.doc_urls.shorten(res.url)
@@ -196,6 +218,7 @@ class Web2WapApp:
         mode: str,
         show_images: bool,
         page: int,
+        is_head: bool,
     ) -> Iterable[bytes]:
         doc_id, doc = self._fetch_and_convert(
             url, mode=mode, include_images=show_images
@@ -203,7 +226,6 @@ class Web2WapApp:
         suffix = self._link_query_suffix(
             mode=mode, show_images=show_images, forced_fmt=forced_fmt
         )
-        # Account for real XML-escaped link tag overhead: <a href="/l/12345678..."></a>
         escaped_suffix_len = len(suffix.replace("&", "&amp;"))
         link_overhead = 28 + escaped_suffix_len
         max_bytes = (
@@ -233,14 +255,27 @@ class Web2WapApp:
             start_response,
             body.encode("utf-8"),
             content_type_for(markup, accept),
+            is_head=is_head,
         )
 
     def __call__(
         self, environ: dict, start_response: StartResponse
     ) -> Iterable[bytes]:
+        method = (environ.get("REQUEST_METHOD") or "GET").upper()
+        is_head = method == "HEAD"
         path = environ.get("PATH_INFO", "/") or "/"
-        params = self._read_params(environ)
         accept = environ.get("HTTP_ACCEPT", "")
+
+        if method not in ALLOWED_METHODS:
+            return self._response(
+                start_response,
+                b"Method Not Allowed",
+                "text/plain; charset=utf-8",
+                "405 Method Not Allowed",
+                extra_headers=[("Allow", "GET, POST, HEAD")],
+            )
+
+        params = self._read_params(environ)
         forced_fmt = params.get("fmt", "").strip().lower()
         if forced_fmt not in {"wml", "xhtml", "html"}:
             forced_fmt = ""
@@ -257,7 +292,9 @@ class Web2WapApp:
                 payload = json.dumps(
                     {"ok": True, "app": "web2wap", "version": __version__}
                 ).encode("utf-8")
-                return self._response(start_response, payload, "application/json")
+                return self._response(
+                    start_response, payload, "application/json", is_head=is_head
+                )
 
             if path == "/":
                 body = render_home(
@@ -272,6 +309,33 @@ class Web2WapApp:
                     start_response,
                     body.encode("utf-8"),
                     content_type_for(markup, accept),
+                    is_head=is_head,
+                )
+
+            # Enforce per-client rate limiting on all outbound-fetching routes
+            if not self.rate_limiter.allow(self._client_id(environ)):
+                if path == "/img":
+                    return self._response(
+                        start_response,
+                        b"Too Many Requests",
+                        "text/plain; charset=utf-8",
+                        "429 Too Many Requests",
+                        is_head=is_head,
+                        extra_headers=[("Retry-After", "60")],
+                    )
+                body = render_error(
+                    markup,
+                    "Too many requests. Wait a minute and try again.",
+                    site_title=self.config.site_title,
+                    forced_fmt=forced_fmt,
+                )
+                return self._response(
+                    start_response,
+                    body.encode("utf-8"),
+                    content_type_for(markup, accept),
+                    "429 Too Many Requests",
+                    is_head=is_head,
+                    extra_headers=[("Retry-After", "60")],
                 )
 
             if path == "/go":
@@ -288,6 +352,7 @@ class Web2WapApp:
                         mode=mode,
                         show_images=show_images,
                         page=page,
+                        is_head=is_head,
                     )
                 results = self._search_cached(raw)
                 body = render_search_results(
@@ -306,6 +371,7 @@ class Web2WapApp:
                     start_response,
                     body.encode("utf-8"),
                     content_type_for(markup, accept),
+                    is_head=is_head,
                 )
 
             if path == "/s":
@@ -329,6 +395,7 @@ class Web2WapApp:
                     start_response,
                     body.encode("utf-8"),
                     content_type_for(markup, accept),
+                    is_head=is_head,
                 )
 
             if path.startswith("/l/"):
@@ -345,6 +412,7 @@ class Web2WapApp:
                     mode=mode,
                     show_images=show_images,
                     page=page,
+                    is_head=is_head,
                 )
 
             if path.startswith("/p/"):
@@ -361,6 +429,7 @@ class Web2WapApp:
                     mode=mode,
                     show_images=show_images,
                     page=page,
+                    is_head=is_head,
                 )
 
             if path == "/img":
@@ -370,13 +439,19 @@ class Web2WapApp:
                 src = self.img_tokens.resolve(tok)
                 if not src:
                     return self._response(
-                        start_response, b"Image expired", "text/plain", "404 Not Found"
+                        start_response,
+                        b"Image expired",
+                        "text/plain; charset=utf-8",
+                        "404 Not Found",
+                        is_head=is_head,
                     )
                 ikey = f"{tok}:{fmt}"
                 cached_img = self.img_cache.get(ikey)
                 if cached_img is not None:
                     data, ctype = cached_img
-                    return self._response(start_response, data, ctype)
+                    return self._response(
+                        start_response, data, ctype, is_head=is_head
+                    )
                 try:
                     res = self._fetcher(
                         src,
@@ -384,6 +459,7 @@ class Web2WapApp:
                         max_bytes=self.config.max_bytes,
                         max_redirects=self.config.max_redirects,
                         allow_private=self.config.allow_private_ips,
+                        allowed_ports=self.config.allowed_ports,
                         user_agent=self.config.user_agent,
                         accept="image/*",
                     )
@@ -401,6 +477,7 @@ class Web2WapApp:
                         str(exc).encode("utf-8"),
                         "text/plain; charset=utf-8",
                         "502 Bad Gateway",
+                        is_head=is_head,
                     )
                 except ImageError as exc:
                     return self._response(
@@ -408,9 +485,10 @@ class Web2WapApp:
                         str(exc).encode("utf-8"),
                         "text/plain; charset=utf-8",
                         "415 Unsupported Media Type",
+                        is_head=is_head,
                     )
                 self.img_cache.set(ikey, (data, ctype))
-                return self._response(start_response, data, ctype)
+                return self._response(start_response, data, ctype, is_head=is_head)
 
             body = render_error(
                 markup,
@@ -423,6 +501,7 @@ class Web2WapApp:
                 body.encode("utf-8"),
                 content_type_for(markup, accept),
                 "404 Not Found",
+                is_head=is_head,
             )
         except (FetchError, ImageError) as exc:
             body = render_error(
@@ -436,6 +515,23 @@ class Web2WapApp:
                 body.encode("utf-8"),
                 content_type_for(markup, accept),
                 "200 OK",  # WAP 1.x browsers often hide custom error text on 4xx/5xx
+                is_head=is_head,
+            )
+        except Exception as exc:
+            # Never leak stack traces or internal paths in HTTP responses (OWASP A05)
+            print(f"web2wap internal error: {exc.__class__.__name__}", file=sys.stderr, flush=True)
+            body = render_error(
+                markup,
+                "Internal server error.",
+                site_title=self.config.site_title,
+                forced_fmt=forced_fmt,
+            )
+            return self._response(
+                start_response,
+                body.encode("utf-8"),
+                content_type_for(markup, accept),
+                "500 Internal Server Error",
+                is_head=is_head,
             )
 
 

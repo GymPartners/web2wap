@@ -1,14 +1,15 @@
-"""SSRF-safe URL validation, DNS-pinned fetching, and size/time limits."""
+"""SSRF-safe URL validation, DNS-pinned fetching, TLS 1.2+, and size/time limits."""
 
 from __future__ import annotations
 
 import ipaddress
 import re
 import socket
+import ssl
 import time
 import urllib.parse
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterable
 
 import requests
 import requests.adapters
@@ -18,6 +19,8 @@ DOMAIN_RE = re.compile(
     r"^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?::\d{1,5})?(?:[/?#].*)?$"
 )
 CTRL_OR_WS_RE = re.compile(r"[\x00-\x20\x7f]")
+DEFAULT_ALLOWED_PORTS = (80, 443)
+_DEPRECATED_6TO4_RELAY = ipaddress.ip_network("192.88.99.0/24")
 
 
 class FetchError(Exception):
@@ -44,7 +47,11 @@ def looks_like_url(text: str) -> bool:
     return bool(DOMAIN_RE.match(s))
 
 
-def normalize_url(raw: str) -> str:
+def normalize_url(
+    raw: str,
+    *,
+    allowed_ports: Iterable[int] | None = DEFAULT_ALLOWED_PORTS,
+) -> str:
     """Validate and normalize an http(s) URL, preventing parser differentials."""
     s = raw.strip()
     if not s:
@@ -77,6 +84,10 @@ def normalize_url(raw: str) -> str:
     if port is not None and not (1 <= port <= 65535):
         raise FetchError("Invalid port number.")
 
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    if allowed_ports is not None and effective_port not in set(allowed_ports):
+        raise FetchError(f"Port {effective_port} is not allowed.")
+
     normalized = urllib.parse.urlunsplit(
         (scheme, parsed.netloc, parsed.path or "/", parsed.query, "")
     )
@@ -101,6 +112,8 @@ def is_public_ip(ip_text: str) -> bool:
         return False
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _DEPRECATED_6TO4_RELAY:
+        return False
     return bool(
         ip.is_global
         and not ip.is_private
@@ -143,18 +156,24 @@ def check_host_allowed(
     if not infos:
         raise FetchError(f"Could not resolve host: {host}")
 
-    ips: list[str] = []
+    ipv4: list[str] = []
+    ipv6: list[str] = []
     for info in infos:
         ip_str = info[4][0]
         if not allow_private and not is_public_ip(ip_str):
             raise FetchError("Private or local addresses are blocked.")
-        if ip_str not in ips:
-            ips.append(ip_str)
-    return ips
+        if ":" in ip_str:
+            if ip_str not in ipv6:
+                ipv6.append(ip_str)
+        else:
+            if ip_str not in ipv4:
+                ipv4.append(ip_str)
+    # Prefer IPv4 first when dual-stack for better compatibility on IPv4-only hosts
+    return ipv4 + ipv6
 
 
 class _PinnedHTTPAdapter(requests.adapters.HTTPAdapter):
-    """Connects directly to a pre-validated IP while preserving TLS SNI & cert check."""
+    """Connects directly to a pre-validated IP with TLS 1.2+ SNI & cert verification."""
 
     def __init__(self, pinned_ip: str, orig_host: str, **kwargs) -> None:
         self._pinned_ip = pinned_ip
@@ -171,6 +190,7 @@ class _PinnedHTTPAdapter(requests.adapters.HTTPAdapter):
         if host_params.get("scheme") == "https":
             pool_kwargs["server_hostname"] = self._orig_host
             pool_kwargs["assert_hostname"] = self._orig_host
+            pool_kwargs["ssl_minimum_version"] = ssl.TLSVersion.TLSv1_2
         return self.poolmanager.connection_from_host(
             **host_params, pool_kwargs=pool_kwargs
         )
@@ -191,13 +211,15 @@ def safe_fetch(
     max_bytes: int = 2 * 1024 * 1024,
     max_redirects: int = 5,
     allow_private: bool = False,
+    allowed_ports: Iterable[int] | None = DEFAULT_ALLOWED_PORTS,
     user_agent: str = "Mozilla/5.0 (compatible; web2wap/0.1)",
     accept: str = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
     session: requests.Session | None = None,
     resolver: Callable[..., list] | None = None,
 ) -> FetchResult:
-    """Fetch a URL safely with DNS pinning, redirect validation, and deadlines."""
-    url = normalize_url(raw_url)
+    """Fetch a URL safely with DNS pinning, port allowlist, TLS 1.2+, and deadlines."""
+    effective_ports = None if allow_private else allowed_ports
+    url = normalize_url(raw_url, allowed_ports=effective_ports)
     total_deadline = time.monotonic() + max(timeout * 2, 15)
     headers = {
         "User-Agent": user_agent,
@@ -246,7 +268,10 @@ def safe_fetch(
                 loc = resp.headers.get("Location", "").strip()
                 if not loc:
                     raise FetchError("Redirect missing Location header.")
-                url = normalize_url(urllib.parse.urljoin(url, loc))
+                url = normalize_url(
+                    urllib.parse.urljoin(url, loc),
+                    allowed_ports=effective_ports,
+                )
                 continue
 
             if resp.status_code >= 400:

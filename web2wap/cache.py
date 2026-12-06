@@ -1,4 +1,4 @@
-"""Thread-safe in-memory LRU + TTL cache for converted pages and short tokens."""
+"""Thread-safe in-memory LRU + TTL cache, token store, and rate limiter."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import hashlib
 import secrets
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -93,3 +93,34 @@ class TokenStore:
             if url is not None:
                 self._by_token.move_to_end(token)
             return url
+
+
+class RateLimiter:
+    """Thread-safe per-client sliding-window rate limiter (requests per 60s)."""
+
+    def __init__(self, max_per_min: int = 60, max_clients: int = 1024) -> None:
+        self._limit = max_per_min
+        self._max_clients = max(64, max_clients)
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def allow(self, client_key: str) -> bool:
+        if self._limit <= 0:
+            return True
+        now = time.monotonic()
+        cutoff = now - 60.0
+        with self._lock:
+            bucket = self._buckets.get(client_key)
+            if bucket is None:
+                bucket = deque()
+                self._buckets[client_key] = bucket
+            else:
+                self._buckets.move_to_end(client_key)
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+            if len(bucket) >= self._limit:
+                return False
+            bucket.append(now)
+            while len(self._buckets) > self._max_clients:
+                self._buckets.popitem(last=False)
+            return True
