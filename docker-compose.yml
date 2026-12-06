@@ -12,7 +12,7 @@ services:
       - /tmp:size=16m,noexec,nosuid
     mem_limit: 256m
     ports:
-      - "8080:8080"
+      - "${WEB2WAP_HOST_PORT:-8080}:8080"
     environment:
       WEB2WAP_TITLE: "web2wap"
       WEB2WAP_WML_CHUNK: "680"

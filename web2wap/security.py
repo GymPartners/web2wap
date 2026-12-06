@@ -251,12 +251,14 @@ def safe_fetch(
             sess = session
 
         req_timeout = min(float(timeout), max(0.5, remaining))
+        req_headers = dict(headers)
+        req_headers["Host"] = parsed.netloc
         resp = None
         try:
             try:
                 resp = sess.get(
                     url,
-                    headers=headers,
+                    headers=req_headers,
                     timeout=req_timeout,
                     allow_redirects=False,
                     stream=True,

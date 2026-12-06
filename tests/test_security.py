@@ -160,7 +160,7 @@ class SecurityTests(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 if self.path == "/no-charset":
-                    body = b"<html><body><p>Hello no charset</p></body></html>"
+                    body = f"<html><body><p>Hello no charset host={self.headers.get('Host')}</p></body></html>".encode()
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html")
                     self.send_header("Content-Length", str(len(body)))
@@ -212,6 +212,7 @@ class SecurityTests(unittest.TestCase):
             )
             self.assertEqual(res_pin.status, 200)
             self.assertEqual(calls, ["pinned.test"])
+            self.assertIn(f"host=pinned.test:{port}".encode(), res_pin.body)
 
             with self.assertRaises(FetchError):
                 safe_fetch(
