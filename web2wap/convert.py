@@ -7,7 +7,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Iterable
 
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, Comment, Doctype, NavigableString, ProcessingInstruction, Tag
 
 PUNCT_MAP = str.maketrans(
     {
@@ -322,6 +322,8 @@ def _extract_inline_runs(
 
     runs: list[Run] = []
     for child in node.children:
+        if isinstance(child, (Comment, Doctype, ProcessingInstruction)):
+            continue
         if isinstance(child, NavigableString):
             txt = clean_text(str(child))
             if txt:
@@ -395,6 +397,8 @@ def _walk_blocks(
         inline_buf = []
 
     for child in node.children:
+        if isinstance(child, (Comment, Doctype, ProcessingInstruction)):
+            continue
         if isinstance(child, NavigableString):
             txt = clean_text(str(child))
             if txt:

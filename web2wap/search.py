@@ -64,6 +64,9 @@ def parse_ddg_html(
     soup = BeautifulSoup(html_bytes.decode("utf-8", errors="replace"), "lxml")
     results: list[SearchResult] = []
     for box in soup.select(".result, .web-result"):
+        classes = set(box.get("class") or [])
+        if "result--ad" in classes:
+            continue
         link = box.select_one("a.result__a")
         if not link:
             continue

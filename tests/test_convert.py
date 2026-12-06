@@ -28,6 +28,7 @@ SAMPLE_HTML = b"""<!DOCTYPE html>
          <a href="/wiki/WAP">WAP link</a>.</p>
     </div>
     <p style="display:none">Hidden secret text</p>
+    <!-- sp:end-feature:navbar secret html comment -->
     <img src="/pics/7110.jpg" alt="Nokia 7110"/>
     <script>alert('bad');</script>
   </article>
@@ -56,6 +57,7 @@ class ConvertTests(unittest.TestCase):
         self.assertNotIn("Home Nav", all_text)
         self.assertNotIn("Accept all cookies", all_text)
         self.assertNotIn("Hidden secret text", all_text)
+        self.assertNotIn("sp:end-feature", all_text)
         self.assertNotIn("alert", all_text)
         self.assertNotIn("Copyright footer", all_text)
 
@@ -157,6 +159,9 @@ class ConvertTests(unittest.TestCase):
 
     def test_ddg_parser_unwraps_links_and_blocks_private_or_bad(self):
         ddg = b"""
+        <div class="result result--ad">
+          <a class="result__a" href="https://ads.example.com/buy">Sponsored Ad</a>
+        </div>
         <div class="result">
           <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FWAP">WAP - Wikipedia</a>
           <a class="result__snippet">Wireless Application Protocol overview.</a>

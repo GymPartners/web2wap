@@ -497,7 +497,7 @@ def render_document(
         if page == 1:
             out.append(f"<p><b>{wml_esc(doc.title[:50])}</b></p>")
         if not blocks:
-            out.append("<p>(No readable text on this page.)</p>")
+            out.append("<p>(No readable text. Site may need JS or login.)</p>")
         for blk in blocks:
             if isinstance(blk, Heading):
                 out.append(f"<p><b>{wml_esc(blk.text[:70])}</b></p>")
@@ -522,7 +522,9 @@ def render_document(
     if page == 1:
         body_parts.append(f"<h1>{html_esc(doc.title)}</h1>")
     if not blocks:
-        body_parts.append("<p>(No readable text found on this page.)</p>")
+        body_parts.append(
+            "<p>(No readable text found. This site may require JavaScript or a login.)</p>"
+        )
 
     in_list = False
     for blk in blocks:
