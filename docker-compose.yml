@@ -1,0 +1,14 @@
+services:
+  web2wap:
+    build: .
+    container_name: web2wap
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      WEB2WAP_TITLE: "web2wap"
+      WEB2WAP_WML_CHUNK: "680"
+      WEB2WAP_HTML_CHUNK: "4000"
+      WEB2WAP_IMG_MAX_WIDTH: "120"
+      WEB2WAP_IMG_MAX_HEIGHT: "120"
+      WEB2WAP_ALLOW_PRIVATE: "false"

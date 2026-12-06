@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "web2wap"
+version = "0.1.0"
+description = "Convert modern websites for vintage WAP 1.x (WML) and WAP 2.0 (XHTML-MP) mobile phones"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "beautifulsoup4>=4.12,<5",
+    "lxml>=5.0,<6",
+    "Pillow>=10.0,<12",
+    "requests>=2.31,<3",
+]
+
+[project.scripts]
+web2wap = "web2wap.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["web2wap*"]
