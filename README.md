@@ -73,7 +73,8 @@ Set any of these environment variables before starting `web2wap`:
 | `WEB2WAP_CACHE_TTL` | `300` | Page cache lifetime (seconds) |
 | `WEB2WAP_ALLOWED_PORTS` | `80,443` | Comma-separated outbound ports allowed |
 | `WEB2WAP_RATE_LIMIT` | `60` | Max requests per minute per client IP (`0` disables) |
-| `WEB2WAP_TRUST_PROXY` | `false` | Trust `X-WAP-Network-Client-IP` / `X-Real-IP` behind a reverse proxy |
+| `WEB2WAP_TRUST_PROXY` | `false` | Trust `X-WAP-Network-Client-IP`, `X-Real-IP`, and `X-Script-Name` behind a reverse proxy |
+| `WEB2WAP_BASE_PATH` | `` | Optional URL subpath prefix (e.g. `/web`) when hosted under a subpath |
 | `WEB2WAP_ALLOW_PRIVATE` | `false` | Allow fetching private/LAN IPs (`true` only for local dev) |
 
 ## Running tests

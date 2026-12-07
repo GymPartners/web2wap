@@ -3,7 +3,23 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
+
+_SAFE_BASE_PATH_RE = re.compile(r"^/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*$")
+
+
+def sanitize_base_path(raw: str) -> str:
+    """Normalize an optional URL subpath prefix like '/web' (or '' for root)."""
+    s = (raw or "").strip()
+    if not s or s == "/":
+        return ""
+    if not s.startswith("/"):
+        s = "/" + s
+    s = s.rstrip("/")
+    if _SAFE_BASE_PATH_RE.match(s):
+        return s
+    return ""
 
 
 def _env_int(name: str, default: int) -> int:
@@ -60,6 +76,7 @@ class Config:
     allowed_ports: tuple[int, ...] = (80, 443)
     rate_limit_per_min: int = 60
     trust_proxy_headers: bool = False
+    base_path: str = ""
     user_agent: str = (
         "Mozilla/5.0 (compatible; web2wap/0.1; +https://github.com/GymPartners/web2wap)"
     )
@@ -86,5 +103,6 @@ class Config:
             trust_proxy_headers=_env_bool(
                 "WEB2WAP_TRUST_PROXY", cls.trust_proxy_headers
             ),
+            base_path=sanitize_base_path(os.environ.get("WEB2WAP_BASE_PATH", cls.base_path)),
             user_agent=os.environ.get("WEB2WAP_USER_AGENT", cls.user_agent),
         )

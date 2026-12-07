@@ -250,8 +250,12 @@ def render_home(
     site_title: str,
     forced_fmt: str,
     link_url: Callable[[str], str],
+    base_path: str = "",
 ) -> str:
     """Render the homepage with URL/search input and quick links."""
+    bp = base_path.rstrip("/")
+    go_href = f"{bp}/go"
+    home_root = f"{bp}/"
     if markup == "wml":
         fmt_field = (
             f'<postfield name="fmt" value="{wml_esc(forced_fmt)}"/>'
@@ -269,7 +273,7 @@ def render_home(
             f"<p><b>{wml_esc(site_title)}</b><br/>\n"
             f"URL or search:<br/>\n"
             f'<input name="q" title="URL or search" emptyok="false"/><br/>\n'
-            f'<anchor>Go<go href="/go" method="get">'
+            f'<anchor>Go<go href="{wml_esc(go_href)}" method="get">'
             f'<postfield name="q" value="$(q)"/>{fmt_field}'
             f"</go></anchor></p>\n"
             f"<p><b>Quick links</b><br/>\n{bm_lines}</p>\n"
@@ -288,7 +292,7 @@ def render_home(
     )
     body = (
         "<p>Type a website address or search words:</p>"
-        '<form action="/go" method="get">'
+        f'<form action="{html_esc(go_href)}" method="get">'
         f'<p>{hidden_fmt}<input type="text" class="q" name="q" value=""/> '
         '<input type="submit" value="Go"/></p>'
         "<p>Mode: "
@@ -308,8 +312,8 @@ def render_home(
         site_title,
         site_title,
         body,
-        home_href="/" + _qs({"fmt": forced_fmt}),
-        switch_base="/",
+        home_href=home_root + _qs({"fmt": forced_fmt}),
+        switch_base=home_root,
     )
 
 
@@ -319,9 +323,12 @@ def render_error(
     *,
     site_title: str,
     forced_fmt: str,
+    base_path: str = "",
 ) -> str:
     """Render a compact error screen."""
-    home_href = "/" + _qs({"fmt": forced_fmt})
+    bp = base_path.rstrip("/")
+    home_root = f"{bp}/"
+    home_href = home_root + _qs({"fmt": forced_fmt})
     if markup == "wml":
         return (
             f"{WML_HEAD}"
@@ -342,7 +349,7 @@ def render_error(
         site_title,
         body,
         home_href=home_href,
-        switch_base="/",
+        switch_base=home_root,
     )
 
 
@@ -356,17 +363,19 @@ def render_search_results(
     link_url: Callable[[str], str],
     page: int = 1,
     per_page: int = 5,
+    base_path: str = "",
 ) -> str:
     """Render paginated web search results."""
+    bp = base_path.rstrip("/")
     total_pages = max(1, (len(results) + per_page - 1) // per_page)
     page = max(1, min(page, total_pages))
     start = (page - 1) * per_page
     slice_res = results[start : start + per_page]
-    home_href = "/" + _qs({"fmt": forced_fmt})
+    home_href = f"{bp}/" + _qs({"fmt": forced_fmt})
     short_q = query[:80]
 
     def page_href(p: int) -> str:
-        return "/s" + _qs({"q": short_q, "p": p, "fmt": forced_fmt})
+        return f"{bp}/s" + _qs({"q": short_q, "p": p, "fmt": forced_fmt})
 
     if markup == "wml":
         nav_parts: list[str] = []
@@ -430,7 +439,7 @@ def render_search_results(
         "\n".join(parts),
         nav_html=" | ".join(nav_links),
         home_href=home_href,
-        switch_base="/s",
+        switch_base=f"{bp}/s",
         switch_params={"q": short_q, "p": page},
     )
 
@@ -448,9 +457,11 @@ def render_document(
     forced_fmt: str,
     link_url: Callable[[str], str],
     img_url: Callable[[str, str], str],
+    base_path: str = "",
 ) -> str:
     """Render one paginated slice of a converted website."""
-    home_href = "/" + _qs({"fmt": forced_fmt})
+    bp = base_path.rstrip("/")
+    home_href = f"{bp}/" + _qs({"fmt": forced_fmt})
     other_mode = "full" if doc.mode == "reader" else "reader"
     other_mode_label = "Full" if doc.mode == "reader" else "Reader"
     img_flag = "1" if show_images else "0"
@@ -462,7 +473,7 @@ def render_document(
         m: str = doc.mode,
         im: str = img_flag,
     ) -> str:
-        return f"/p/{doc_id}" + _qs(
+        return f"{bp}/p/{doc_id}" + _qs(
             {
                 "p": p if p > 1 else None,
                 "m": m if m != "reader" else None,
@@ -576,7 +587,7 @@ def render_document(
         bar_html=bar,
         nav_html=" | ".join(nav_parts),
         home_href=home_href,
-        switch_base=f"/p/{doc_id}",
+        switch_base=f"{bp}/p/{doc_id}",
         switch_params={
             "p": page if page > 1 else None,
             "m": doc.mode if doc.mode != "reader" else None,

@@ -251,6 +251,31 @@ class WsgiTests(unittest.TestCase):
         self.assertEqual(bstatus, "415 Unsupported Media Type")
         self.assertIn("text/plain", bheaders["Content-Type"])
 
+    def test_base_path_and_proxy_script_name(self):
+        app = Web2WapApp(
+            config=Config(trust_proxy_headers=True), fetcher=_mock_fetcher
+        )
+        captured = {}
+
+        def sr(status, headers):
+            captured["status"] = status
+
+        env = {
+            "REQUEST_METHOD": "GET",
+            "PATH_INFO": "/web/go",
+            "QUERY_STRING": "q=example.com&img=1",
+            "HTTP_ACCEPT": "application/vnd.wap.xhtml+xml",
+            "HTTP_X_SCRIPT_NAME": "/web",
+            "CONTENT_LENGTH": "0",
+            "wsgi.input": io.BytesIO(b""),
+        }
+        body = b"".join(app(env, sr)).decode("utf-8")
+        self.assertEqual(captured["status"], "200 OK")
+        self.assertIn('href="/web/l/', body)
+        self.assertIn('href="/web/p/', body)
+        self.assertIn('src="/web/img?t=', body)
+        self.assertIn('href="/web/"', body)
+
     def test_real_ssrf_block_returns_valid_wml_error(self):
         real_app = Web2WapApp()
         status, headers, body = _call_wsgi(

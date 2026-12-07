@@ -9,7 +9,7 @@ from typing import Callable, Iterable
 
 from . import __version__
 from .cache import RateLimiter, TokenStore, TTLCache
-from .config import Config
+from .config import Config, sanitize_base_path
 from .convert import Document, convert_html, convert_plaintext, paginate_blocks
 from .images import ImageError, transcode_image
 from .render import (
@@ -56,6 +56,13 @@ class Web2WapApp:
                 if val:
                     return val[:64]
         return (environ.get("REMOTE_ADDR") or "unknown")[:64]
+
+    def _base_path(self, environ: dict) -> str:
+        if self.config.trust_proxy_headers:
+            hdr = sanitize_base_path(environ.get("HTTP_X_SCRIPT_NAME", ""))
+            if hdr:
+                return hdr
+        return self.config.base_path
 
     def _read_params(self, environ: dict) -> dict[str, str]:
         qs = urllib.parse.parse_qs(
@@ -189,21 +196,25 @@ class Web2WapApp:
         mode: str,
         show_images: bool,
         forced_fmt: str,
+        base_path: str = "",
     ) -> Callable[[str], str]:
+        bp = base_path.rstrip("/")
         suffix = self._link_query_suffix(
             mode=mode, show_images=show_images, forced_fmt=forced_fmt
         )
 
         def build(target_url: str) -> str:
             tok = self.links.shorten(target_url)
-            return f"/l/{tok}{suffix}"
+            return f"{bp}/l/{tok}{suffix}"
 
         return build
 
-    def _make_img_builder(self) -> Callable[[str, str], str]:
+    def _make_img_builder(self, base_path: str = "") -> Callable[[str, str], str]:
+        bp = base_path.rstrip("/")
+
         def build(src_url: str, fmt: str) -> str:
             tok = self.img_tokens.shorten(src_url)
-            return f"/img?t={tok}&f={fmt}"
+            return f"{bp}/img?t={tok}&f={fmt}"
 
         return build
 
@@ -219,6 +230,7 @@ class Web2WapApp:
         show_images: bool,
         page: int,
         is_head: bool,
+        base_path: str = "",
     ) -> Iterable[bytes]:
         doc_id, doc = self._fetch_and_convert(
             url, mode=mode, include_images=show_images
@@ -227,7 +239,7 @@ class Web2WapApp:
             mode=mode, show_images=show_images, forced_fmt=forced_fmt
         )
         escaped_suffix_len = len(suffix.replace("&", "&amp;"))
-        link_overhead = 28 + escaped_suffix_len
+        link_overhead = 28 + len(base_path) + escaped_suffix_len
         max_bytes = (
             self.config.wml_chunk_chars
             if markup == "wml"
@@ -247,9 +259,13 @@ class Web2WapApp:
             site_title=self.config.site_title,
             forced_fmt=forced_fmt,
             link_url=self._make_link_builder(
-                mode=mode, show_images=show_images, forced_fmt=forced_fmt
+                mode=mode,
+                show_images=show_images,
+                forced_fmt=forced_fmt,
+                base_path=base_path,
             ),
-            img_url=self._make_img_builder(),
+            img_url=self._make_img_builder(base_path=base_path),
+            base_path=base_path,
         )
         return self._response(
             start_response,
@@ -263,7 +279,10 @@ class Web2WapApp:
     ) -> Iterable[bytes]:
         method = (environ.get("REQUEST_METHOD") or "GET").upper()
         is_head = method == "HEAD"
+        base_path = self._base_path(environ)
         path = environ.get("PATH_INFO", "/") or "/"
+        if base_path and (path == base_path or path.startswith(base_path + "/")):
+            path = path[len(base_path) :] or "/"
         accept = environ.get("HTTP_ACCEPT", "")
 
         if method not in ALLOWED_METHODS:
@@ -302,8 +321,12 @@ class Web2WapApp:
                     site_title=self.config.site_title,
                     forced_fmt=forced_fmt,
                     link_url=self._make_link_builder(
-                        mode="reader", show_images=False, forced_fmt=forced_fmt
+                        mode="reader",
+                        show_images=False,
+                        forced_fmt=forced_fmt,
+                        base_path=base_path,
                     ),
+                    base_path=base_path,
                 )
                 return self._response(
                     start_response,
@@ -328,6 +351,7 @@ class Web2WapApp:
                     "Too many requests. Wait a minute and try again.",
                     site_title=self.config.site_title,
                     forced_fmt=forced_fmt,
+                    base_path=base_path,
                 )
                 return self._response(
                     start_response,
@@ -353,6 +377,7 @@ class Web2WapApp:
                         show_images=show_images,
                         page=page,
                         is_head=is_head,
+                        base_path=base_path,
                     )
                 results = self._search_cached(raw)
                 body = render_search_results(
@@ -362,10 +387,14 @@ class Web2WapApp:
                     site_title=self.config.site_title,
                     forced_fmt=forced_fmt,
                     link_url=self._make_link_builder(
-                        mode=mode, show_images=show_images, forced_fmt=forced_fmt
+                        mode=mode,
+                        show_images=show_images,
+                        forced_fmt=forced_fmt,
+                        base_path=base_path,
                     ),
                     page=page,
                     per_page=4 if markup == "wml" else 8,
+                    base_path=base_path,
                 )
                 return self._response(
                     start_response,
@@ -386,10 +415,14 @@ class Web2WapApp:
                     site_title=self.config.site_title,
                     forced_fmt=forced_fmt,
                     link_url=self._make_link_builder(
-                        mode=mode, show_images=show_images, forced_fmt=forced_fmt
+                        mode=mode,
+                        show_images=show_images,
+                        forced_fmt=forced_fmt,
+                        base_path=base_path,
                     ),
                     page=page,
                     per_page=4 if markup == "wml" else 8,
+                    base_path=base_path,
                 )
                 return self._response(
                     start_response,
@@ -413,6 +446,7 @@ class Web2WapApp:
                     show_images=show_images,
                     page=page,
                     is_head=is_head,
+                    base_path=base_path,
                 )
 
             if path.startswith("/p/"):
@@ -430,6 +464,7 @@ class Web2WapApp:
                     show_images=show_images,
                     page=page,
                     is_head=is_head,
+                    base_path=base_path,
                 )
 
             if path == "/img":
@@ -495,6 +530,7 @@ class Web2WapApp:
                 "Page not found.",
                 site_title=self.config.site_title,
                 forced_fmt=forced_fmt,
+                base_path=base_path,
             )
             return self._response(
                 start_response,
@@ -509,6 +545,7 @@ class Web2WapApp:
                 str(exc),
                 site_title=self.config.site_title,
                 forced_fmt=forced_fmt,
+                base_path=base_path,
             )
             return self._response(
                 start_response,
@@ -525,6 +562,7 @@ class Web2WapApp:
                 "Internal server error.",
                 site_title=self.config.site_title,
                 forced_fmt=forced_fmt,
+                base_path=base_path,
             )
             return self._response(
                 start_response,
