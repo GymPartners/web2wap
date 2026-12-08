@@ -10,7 +10,7 @@ A lightweight self-hosted web-to-WAP converter and search gateway for vintage mo
 
 ## Features
 
-- **URL box + web search** (FrogFind-style): type either a website (`bbc.co.uk`) or search words.
+- **URL box + web search** (FrogFind-style): type either a website (`bbc.co.uk`) or search words. Search uses DuckDuckGo HTML first and falls back to Bing HTML when DuckDuckGo answers with a bot check.
 - **Automatic format detection** from the phone's `Accept` header, plus `?fmt=wml`, `?fmt=xhtml`, or `?fmt=html` overrides for testing in a normal browser.
 - **Small WML deck splitting**: pages are split into ~680-character WML chunks with short 8-character link tokens (`/l/<id>`) so decks stay under vintage Nokia ~1.4 KB memory limits.
 - **Reader mode & Full mode**: Reader mode cleans articles (Wikipedia, news, blogs); Full mode keeps navigation menus and all links (Hacker News, directories).
@@ -75,6 +75,7 @@ Set any of these environment variables before starting `web2wap`:
 | `WEB2WAP_RATE_LIMIT` | `60` | Max requests per minute per client IP (`0` disables) |
 | `WEB2WAP_TRUST_PROXY` | `false` | Trust `X-WAP-Network-Client-IP`, `X-Real-IP`, and `X-Script-Name` behind a reverse proxy |
 | `WEB2WAP_BASE_PATH` | `` | Optional URL subpath prefix (e.g. `/web`) when hosted under a subpath |
+| `WEB2WAP_SEARCH_ENGINES` | `duckduckgo,bing` | Search engines to try, in order (`duckduckgo`, `bing`) |
 | `WEB2WAP_ALLOW_PRIVATE` | `false` | Allow fetching private/LAN IPs (`true` only for local dev) |
 
 ## Running tests

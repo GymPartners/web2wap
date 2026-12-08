@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import socket
 import ssl
@@ -11,6 +12,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
+import certifi
 import requests
 import requests.adapters
 from urllib3.util import parse_url as urllib3_parse_url
@@ -172,6 +174,20 @@ def check_host_allowed(
     return ipv4 + ipv6
 
 
+def _tls12_context(verify) -> ssl.SSLContext:
+    """Certificate-verifying TLS context with a TLS 1.2 minimum."""
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ca_path = verify if isinstance(verify, str) else certifi.where()
+    if os.path.isdir(ca_path):
+        ctx.load_verify_locations(capath=ca_path)
+    else:
+        ctx.load_verify_locations(cafile=ca_path)
+    return ctx
+
+
 class _PinnedHTTPAdapter(requests.adapters.HTTPAdapter):
     """Connects directly to a pre-validated IP with TLS 1.2+ SNI & cert verification."""
 
@@ -191,6 +207,9 @@ class _PinnedHTTPAdapter(requests.adapters.HTTPAdapter):
             pool_kwargs["server_hostname"] = self._orig_host
             pool_kwargs["assert_hostname"] = self._orig_host
             pool_kwargs["ssl_minimum_version"] = ssl.TLSVersion.TLSv1_2
+            # An explicit context makes the TLS 1.2 floor hold even when requests
+            # would otherwise hand urllib3 its own preloaded default context.
+            pool_kwargs["ssl_context"] = _tls12_context(verify)
         return self.poolmanager.connection_from_host(
             **host_params, pool_kwargs=pool_kwargs
         )

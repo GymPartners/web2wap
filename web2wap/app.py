@@ -170,6 +170,7 @@ class Web2WapApp:
             user_agent=self.config.user_agent,
             allow_private=self.config.allow_private_ips,
             fetcher=self._fetcher,
+            engines=self.config.search_engines,
         )
         self.search_cache.set(key, results)
         return results

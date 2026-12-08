@@ -57,6 +57,21 @@ def _env_ports(name: str, default: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(ports) if ports else default
 
 
+_KNOWN_ENGINES = ("duckduckgo", "bing")
+
+
+def _env_engines(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    engines: list[str] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if item in _KNOWN_ENGINES and item not in engines:
+            engines.append(item)
+    return tuple(engines) if engines else default
+
+
 @dataclass(frozen=True)
 class Config:
     host: str = "0.0.0.0"
@@ -77,6 +92,7 @@ class Config:
     rate_limit_per_min: int = 60
     trust_proxy_headers: bool = False
     base_path: str = ""
+    search_engines: tuple[str, ...] = _KNOWN_ENGINES
     user_agent: str = (
         "Mozilla/5.0 (compatible; web2wap/0.1; +https://github.com/GymPartners/web2wap)"
     )
@@ -104,5 +120,6 @@ class Config:
                 "WEB2WAP_TRUST_PROXY", cls.trust_proxy_headers
             ),
             base_path=sanitize_base_path(os.environ.get("WEB2WAP_BASE_PATH", cls.base_path)),
+            search_engines=_env_engines("WEB2WAP_SEARCH_ENGINES", cls.search_engines),
             user_agent=os.environ.get("WEB2WAP_USER_AGENT", cls.user_agent),
         )
